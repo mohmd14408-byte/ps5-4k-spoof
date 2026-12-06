@@ -26,7 +26,7 @@ static void send_notify(const char *msg) {
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
-static pid_t find_target_pid(void) {
+static pid_t find_shellui_pid(void) {
     int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
     size_t len = 0;
     uint8_t *buf = NULL;
@@ -50,7 +50,7 @@ static pid_t find_target_pid(void) {
         struct kinfo_proc *ki = (struct kinfo_proc *)(buf + off);
         if (ki->ki_structsize < (int)sizeof(*ki) ||
             (size_t)ki->ki_structsize > len - off) break;
-        if (strncmp(ki->ki_comm, "eboot.bin", sizeof(ki->ki_comm)) == 0) {
+        if (strncmp(ki->ki_comm, "SceShellUI", sizeof(ki->ki_comm)) == 0) {
             pid = ki->ki_pid;
             break;
         }
@@ -61,9 +61,9 @@ static pid_t find_target_pid(void) {
 }
 
 int main(void) {
-    pid_t pid = find_target_pid();
+    pid_t pid = find_shellui_pid();
     if (pid < 0) {
-        send_notify("[4K-Spoof] ما لقيت لعبة شغالة! شغّل اللعبة أولاً.");
+        send_notify("[4K-Spoof] ما لقيت عملية SceShellUI!");
         return 1;
     }
 
@@ -74,7 +74,7 @@ int main(void) {
     }
 
     intptr_t func_addr = kernel_dynlib_dlsym(pid, handle, "sceVideoOutGetResolutionStatus");
-    if (!func_addr) {
+    if (func_addr <= 0) {
         send_notify("[4K-Spoof] تعذر إيجاد دالة sceVideoOutGetResolutionStatus");
         return 1;
     }
@@ -94,12 +94,19 @@ int main(void) {
     };
 
     if (mdbg_copyin(pid, patch_bytes, func_addr, sizeof(patch_bytes)) < 0) {
-        send_notify("[4K-Spoof] فشل الحقن في ذاكرة اللعبة!");
+        send_notify("[4K-Spoof] فشل الحقن في SceShellUI!");
+        return 1;
+    }
+
+    uint8_t verify_buf[sizeof(patch_bytes)];
+    if (mdbg_copyout(pid, func_addr, verify_buf, sizeof(verify_buf)) < 0 ||
+        memcmp(verify_buf, patch_bytes, sizeof(patch_bytes)) != 0) {
+        send_notify("[4K-Spoof] فشل التحقق من الكتابة في الذاكرة!");
         return 1;
     }
 
     char ok_msg[128];
-    snprintf(ok_msg, sizeof(ok_msg), "[4K-Spoof] تم التفعيل بنجاح على PID: %d (3840x2160)", (int)pid);
+    snprintf(ok_msg, sizeof(ok_msg), "[4K-Spoof] تم التفعيل على SceShellUI (PID: %d)", (int)pid);
     send_notify(ok_msg);
 
     return 0;
