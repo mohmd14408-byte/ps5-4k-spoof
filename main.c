@@ -63,39 +63,58 @@ static pid_t find_proc_pid(const char *target) {
 int main(void) {
     pid_t pid = find_proc_pid("SceShellUI");
     if (pid < 0) {
-        send_notify("[4K-Dump] ما لقيت SceShellUI");
+        send_notify("[4K-Patch] ما لقيت SceShellUI");
         return 1;
     }
 
     uint32_t handle = 0;
     if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) < 0) {
-        send_notify("[4K-Dump] فشل فتح libSceAvSetting");
+        send_notify("[4K-Patch] فشل فتح libSceAvSetting");
         return 1;
     }
 
     intptr_t addr = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetHdmiMonitorInfo");
     if (addr <= 0) {
-        send_notify("[4K-Dump] فشل إيجاد الدالة");
+        send_notify("[4K-Patch] فشل إيجاد الدالة");
         return 1;
     }
 
-    uint8_t bytes[768];
-    if (mdbg_copyout(pid, addr, bytes, sizeof(bytes)) < 0) {
-        send_notify("[4K-Dump] فشلت القراءة من الذاكرة");
+    intptr_t target = addr + 0x125;
+    const uint8_t expected[6] = { 0x8B, 0x47, 0x1C, 0x89, 0x46, 0x1C };
+    uint8_t cur[6];
+
+    if (mdbg_copyout(pid, target, cur, sizeof(cur)) < 0 ||
+        memcmp(cur, expected, sizeof(expected)) != 0) {
+        send_notify("[4K-Patch] البايتات ما تطابقت! تم الإيقاف للأمان.");
         return 1;
     }
 
-    FILE *f = fopen("/data/hdmi_dump.txt", "w");
-    if (!f) {
-        send_notify("[4K-Dump] فشل إنشاء الملف في /data/");
+    // استبدال نسخ الـ 11 حقل (0x1C..0x6C) بـ: or dword ptr [rsi+off], -1; nop; nop
+    uint8_t patch[66];
+    const uint8_t offsets[11] = {
+        0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x44, 0x4C, 0x54, 0x5C, 0x64, 0x6C
+    };
+    for (int i = 0; i < 11; i++) {
+        patch[i * 6 + 0] = 0x83;
+        patch[i * 6 + 1] = 0x4E;
+        patch[i * 6 + 2] = offsets[i];
+        patch[i * 6 + 3] = 0xFF;
+        patch[i * 6 + 4] = 0x90;
+        patch[i * 6 + 5] = 0x90;
+    }
+
+    if (mdbg_copyin(pid, patch, target, sizeof(patch)) < 0) {
+        send_notify("[4K-Patch] فشل الحقن في الذاكرة!");
         return 1;
     }
 
-    for (size_t i = 0; i < sizeof(bytes); i++) {
-        fprintf(f, "%02X%s", bytes[i], ((i + 1) % 16 == 0) ? "\n" : " ");
+    uint8_t verify[sizeof(patch)];
+    if (mdbg_copyout(pid, target, verify, sizeof(verify)) < 0 ||
+        memcmp(verify, patch, sizeof(patch)) != 0) {
+        send_notify("[4K-Patch] فشل التحقق من الكتابة!");
+        return 1;
     }
-    fclose(f);
 
-    send_notify("[4K-Dump] تم الحفظ في /data/hdmi_dump.txt");
+    send_notify("[4K-Patch] تم الحقن بنجاح! ادخل الإعدادات وشيك على 2160p");
     return 0;
 }
