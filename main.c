@@ -79,7 +79,7 @@ int main(void) {
         return 1;
     }
 
-    intptr_t target = addr + 0x125;
+    intptr_t target = addr + 0x105;
     const uint8_t expected[6] = { 0x8B, 0x47, 0x1C, 0x89, 0x46, 0x1C };
     uint8_t cur[6];
 
