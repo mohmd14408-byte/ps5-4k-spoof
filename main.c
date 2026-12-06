@@ -61,60 +61,50 @@ static pid_t find_proc_pid(const char *target) {
 }
 
 int main(void) {
-    pid_t pid = find_proc_pid("SceShellUI");
-    if (pid < 0) {
-        send_notify("[4K-Patch] ما لقيت SceShellUI");
+    FILE *f = fopen("/data/av_debug.txt", "w");
+    if (!f) {
+        send_notify("[4K-Debug] فشل إنشاء /data/av_debug.txt");
         return 1;
     }
 
-    uint32_t handle = 0;
-    if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) < 0) {
-        send_notify("[4K-Patch] فشل فتح libSceAvSetting");
-        return 1;
+    const char *procs[2] = { "SceShellUI", "SceShellCore" };
+    intptr_t devinfo_addr = 0;
+    pid_t ui_pid = -1;
+
+    for (int p = 0; p < 2; p++) {
+        pid_t pid = find_proc_pid(procs[p]);
+        fprintf(f, "=== %s (PID: %d) ===\n", procs[p], (int)pid);
+        if (pid < 0) continue;
+
+        uint32_t handle = 0;
+        if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) == 0) {
+            intptr_t a1 = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetHdmiMonitorInfo");
+            intptr_t a2 = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetDeviceInfo");
+            fprintf(f, "libSceAvSetting.sprx Handle: %u\n", handle);
+            fprintf(f, "  GetHdmiMonitorInfo: 0x%lx\n", (unsigned long)a1);
+            fprintf(f, "  GetDeviceInfo:      0x%lx\n", (unsigned long)a2);
+            if (p == 0 && a2 > 0) {
+                ui_pid = pid;
+                devinfo_addr = a2;
+            }
+        } else {
+            fprintf(f, "libSceAvSetting.sprx: NOT LOADED\n");
+        }
     }
 
-    intptr_t addr = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetHdmiMonitorInfo");
-    if (addr <= 0) {
-        send_notify("[4K-Patch] فشل إيجاد الدالة");
-        return 1;
+    if (ui_pid > 0 && devinfo_addr > 0) {
+        uint8_t bytes[512];
+        if (mdbg_copyout(ui_pid, devinfo_addr, bytes, sizeof(bytes)) == 0) {
+            fprintf(f, "\n=== DUMP sceAvSettingGetDeviceInfo (512B) ===\n");
+            for (size_t i = 0; i < sizeof(bytes); i++) {
+                fprintf(f, "%02X%s", bytes[i], ((i + 1) % 16 == 0) ? "\n" : " ");
+            }
+        } else {
+            fprintf(f, "\nFailed to dump GetDeviceInfo\n");
+        }
     }
 
-    intptr_t target = addr + 0x105;
-    const uint8_t expected[6] = { 0x8B, 0x47, 0x1C, 0x89, 0x46, 0x1C };
-    uint8_t cur[6];
-
-    if (mdbg_copyout(pid, target, cur, sizeof(cur)) < 0 ||
-        memcmp(cur, expected, sizeof(expected)) != 0) {
-        send_notify("[4K-Patch] البايتات ما تطابقت! تم الإيقاف للأمان.");
-        return 1;
-    }
-
-    // استبدال نسخ الـ 11 حقل (0x1C..0x6C) بـ: or dword ptr [rsi+off], -1; nop; nop
-    uint8_t patch[66];
-    const uint8_t offsets[11] = {
-        0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x44, 0x4C, 0x54, 0x5C, 0x64, 0x6C
-    };
-    for (int i = 0; i < 11; i++) {
-        patch[i * 6 + 0] = 0x83;
-        patch[i * 6 + 1] = 0x4E;
-        patch[i * 6 + 2] = offsets[i];
-        patch[i * 6 + 3] = 0xFF;
-        patch[i * 6 + 4] = 0x90;
-        patch[i * 6 + 5] = 0x90;
-    }
-
-    if (mdbg_copyin(pid, patch, target, sizeof(patch)) < 0) {
-        send_notify("[4K-Patch] فشل الحقن في الذاكرة!");
-        return 1;
-    }
-
-    uint8_t verify[sizeof(patch)];
-    if (mdbg_copyout(pid, target, verify, sizeof(verify)) < 0 ||
-        memcmp(verify, patch, sizeof(patch)) != 0) {
-        send_notify("[4K-Patch] فشل التحقق من الكتابة!");
-        return 1;
-    }
-
-    send_notify("[4K-Patch] تم الحقن بنجاح! ادخل الإعدادات وشيك على 2160p");
+    fclose(f);
+    send_notify("[4K-Debug] تم الحفظ في /data/av_debug.txt");
     return 0;
 }
