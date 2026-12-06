@@ -67,8 +67,8 @@ int main(void) {
         return 1;
     }
 
-    int handle = kernel_dynlib_handle(pid, "libSceVideoOut.sprx");
-    if (handle < 0) {
+    uint32_t handle = 0;
+    if (kernel_dynlib_handle(pid, "libSceVideoOut.sprx", &handle) < 0) {
         send_notify("[4K-Spoof] تعذر الوصول إلى libSceVideoOut.sprx");
         return 1;
     }
