@@ -79,19 +79,26 @@ int main(void) {
         return 1;
     }
 
-    uint8_t bytes[32];
+    uint8_t bytes[1024];
     if (mdbg_copyout(pid, addr, bytes, sizeof(bytes)) < 0) {
         send_notify("[4K-Dump] فشلت القراءة من الذاكرة");
         return 1;
     }
 
-    char msg[512];
-    int pos = snprintf(msg, sizeof(msg), "[4K-Dump] HdmiMonitorInfo:\n");
-    for (int i = 0; i < 32; i++) {
-        pos += snprintf(msg + pos, sizeof(msg) - (size_t)pos, "%02X%s",
-                        bytes[i], (i == 15) ? "\n" : " ");
+    FILE *f = fopen("/data/hdmi_dump.bin", "wb");
+    if (!f) {
+        send_notify("[4K-Dump] فشل إنشاء الملف في /data/");
+        return 1;
     }
 
-    send_notify(msg);
+    size_t written = fwrite(bytes, 1, sizeof(bytes), f);
+    fclose(f);
+
+    if (written != sizeof(bytes)) {
+        send_notify("[4K-Dump] فشل حفظ كامل البيانات");
+        return 1;
+    }
+
+    send_notify("[4K-Dump] تم الحفظ بنجاح في /data/hdmi_dump.bin");
     return 0;
 }
