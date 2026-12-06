@@ -1,0 +1,21 @@
+name: Build 4K Spoof ELF
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ps5-payload-dev/sdk:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile ELF
+        run: make
+
+      - name: Upload ELF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 4k_spoof-elf
+          path: 4k_spoof.elf
