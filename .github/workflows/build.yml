@@ -5,11 +5,25 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/ps5-payload-dev/sdk:latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install dependencies & SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make curl unzip jq
+          URL=$(curl -s https://api.github.com/repos/ps5-payload-dev/sdk/releases/latest | jq -r '.assets[0].browser_download_url')
+          echo "Downloading: $URL"
+          curl -L "$URL" -o sdk_archive
+          mkdir -p /tmp/sdk
+          if [[ "$URL" == *.zip ]]; then
+            unzip -q sdk_archive -d /tmp/sdk
+          else
+            tar -xf sdk_archive -C /tmp/sdk
+          fi
+          SDK_DIR=$(dirname $(dirname $(find /tmp/sdk -name "prospero.mk" | head -n 1)))
+          echo "PS5_PAYLOAD_SDK=$SDK_DIR" >> $GITHUB_ENV
 
       - name: Compile ELF
         run: make
