@@ -10,6 +10,7 @@
 #include <sys/user.h>
 
 #include <ps5/kernel.h>
+#include <ps5/mdbg.h>
 
 typedef struct notify_request {
     char unused[45];
@@ -62,38 +63,33 @@ static pid_t find_proc_pid(const char *target) {
 int main(void) {
     pid_t pid = find_proc_pid("SceShellUI");
     if (pid < 0) {
-        send_notify("[4K-Probe] ما لقيت SceShellUI");
+        send_notify("[4K-Dump] ما لقيت SceShellUI");
         return 1;
     }
 
     uint32_t handle = 0;
     if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) < 0) {
-        send_notify("[4K-Probe] مكتبة libSceAvSetting غير محملة في SceShellUI");
+        send_notify("[4K-Dump] فشل فتح libSceAvSetting");
         return 1;
     }
 
-    const char *syms[] = {
-        "sceAvSettingGetCurrentHdmiMonitorInfo",
-        "sceAvSettingGetHdmiMonitorInfo",
-        "sceAvSettingGetVideoOutMode",
-        "sceAvSettingGetDeviceInfo",
-        "sceAvSettingGetCurrentVideoOutputMode"
-    };
-
-    char msg[512];
-    int pos = snprintf(msg, sizeof(msg), "[4K-Probe] PID:%d H:%u\n", (int)pid, handle);
-    int found = 0;
-
-    for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
-        intptr_t addr = kernel_dynlib_dlsym(pid, handle, syms[i]);
-        if (addr > 0) {
-            pos += snprintf(msg + pos, sizeof(msg) - (size_t)pos, "OK: %s\n", syms[i]);
-            found++;
-        }
+    intptr_t addr = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetHdmiMonitorInfo");
+    if (addr <= 0) {
+        send_notify("[4K-Dump] فشل إيجاد الدالة");
+        return 1;
     }
 
-    if (!found) {
-        snprintf(msg + pos, sizeof(msg) - (size_t)pos, "ولا دالة تطابقت!");
+    uint8_t bytes[32];
+    if (mdbg_copyout(pid, addr, bytes, sizeof(bytes)) < 0) {
+        send_notify("[4K-Dump] فشلت القراءة من الذاكرة");
+        return 1;
+    }
+
+    char msg[512];
+    int pos = snprintf(msg, sizeof(msg), "[4K-Dump] HdmiMonitorInfo:\n");
+    for (int i = 0; i < 32; i++) {
+        pos += snprintf(msg + pos, sizeof(msg) - (size_t)pos, "%02X%s",
+                        bytes[i], (i == 15) ? "\n" : " ");
     }
 
     send_notify(msg);
