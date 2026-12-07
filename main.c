@@ -60,56 +60,70 @@ static pid_t find_proc_pid(const char *target) {
     return pid;
 }
 
-static int patch_process(const char *proc_name) {
-    pid_t pid = find_proc_pid(proc_name);
-    if (pid < 0) return -1;
-
-    uint32_t handle = 0;
-    if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) < 0) return -2;
-
-    intptr_t addr = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetHdmiMonitorInfo");
-    if (addr <= 0) return -3;
-
-    intptr_t target = addr + 0x105;
-    const uint8_t expected[6] = { 0x8B, 0x47, 0x1C, 0x89, 0x46, 0x1C };
-    uint8_t cur[6];
-
-    if (mdbg_copyout(pid, target, cur, sizeof(cur)) < 0) return -4;
-
-    uint8_t patch[66];
-    const uint8_t offsets[11] = {
-        0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x44, 0x4C, 0x54, 0x5C, 0x64, 0x6C
-    };
-    for (int i = 0; i < 11; i++) {
-        patch[i * 6 + 0] = 0x83;
-        patch[i * 6 + 1] = 0x4E;
-        patch[i * 6 + 2] = offsets[i];
-        patch[i * 6 + 3] = 0xFF;
-        patch[i * 6 + 4] = 0x90;
-        patch[i * 6 + 5] = 0x90;
+int main(void) {
+    pid_t pid = find_proc_pid("SceShellUI");
+    if (pid < 0) {
+        send_notify("[4K-LibDump] ما لقيت SceShellUI");
+        return 1;
     }
 
-    // لو محقون مسبقاً نعتبره ناجح
-    if (memcmp(cur, patch, 6) == 0) return 1;
-    if (memcmp(cur, expected, sizeof(expected)) != 0) return -5;
+    uint32_t handle = 0;
+    if (kernel_dynlib_handle(pid, "libSceAvSetting.sprx", &handle) < 0) {
+        send_notify("[4K-LibDump] فشل فتح libSceAvSetting");
+        return 1;
+    }
 
-    if (mdbg_copyin(pid, patch, target, sizeof(patch)) < 0) return -6;
+    intptr_t sym_addr = kernel_dynlib_dlsym(pid, handle, "sceAvSettingGetDeviceInfo");
+    if (sym_addr <= 0) {
+        send_notify("[4K-LibDump] فشل إيجاد الدالة");
+        return 1;
+    }
 
-    uint8_t verify[sizeof(patch)];
-    if (mdbg_copyout(pid, target, verify, sizeof(verify)) < 0 ||
-        memcmp(verify, patch, sizeof(patch)) != 0) return -7;
+    // البحث عن بداية ونهاية المكتبة في الذاكرة (صفحة 4KB بكل خطوة)
+    const size_t PAGE = 0x1000;
+    uint8_t page_buf[0x1000];
+    intptr_t start = sym_addr & ~(intptr_t)(PAGE - 1);
+    intptr_t end = start + PAGE;
 
-    return 0;
-}
+    // رجوع للخلف حتى بداية القسم (بحد أقصى 1MB)
+    for (int i = 0; i < 256; i++) {
+        if (mdbg_copyout(pid, start - PAGE, page_buf, PAGE) < 0) break;
+        start -= PAGE;
+    }
 
-int main(void) {
-    int r_ui = patch_process("SceShellUI");
-    int r_core = patch_process("SceShellCore");
+    // تقدم للأمام حتى نهاية القسم (بحد أقصى 2MB)
+    for (int i = 0; i < 512; i++) {
+        if (mdbg_copyout(pid, end, page_buf, PAGE) < 0) break;
+        end += PAGE;
+    }
+
+    size_t total_size = (size_t)(end - start);
+    FILE *f = fopen("/data/libSceAvSetting_dump.bin", "wb");
+    if (!f) {
+        send_notify("[4K-LibDump] فشل إنشاء ملف bin في /data/");
+        return 1;
+    }
+
+    for (intptr_t cur = start; cur < end; cur += PAGE) {
+        if (mdbg_copyout(pid, cur, page_buf, PAGE) < 0) {
+            memset(page_buf, 0, PAGE);
+        }
+        fwrite(page_buf, 1, PAGE, f);
+    }
+    fclose(f);
+
+    FILE *info = fopen("/data/libSceAvSetting_info.txt", "w");
+    if (info) {
+        fprintf(info, "Base Address: 0x%lx\n", (unsigned long)start);
+        fprintf(info, "End Address:  0x%lx\n", (unsigned long)end);
+        fprintf(info, "Total Size:   0x%zx (%zu bytes)\n", total_size, total_size);
+        fprintf(info, "GetDeviceInfo: 0x%lx\n", (unsigned long)sym_addr);
+        fclose(info);
+    }
 
     char msg[256];
-    snprintf(msg, sizeof(msg), "[4K-DualPatch]\nShellUI: %s (%d)\nShellCore: %s (%d)",
-             (r_ui >= 0) ? "OK" : "FAIL", r_ui,
-             (r_core >= 0) ? "OK" : "FAIL", r_core);
+    snprintf(msg, sizeof(msg), "[4K-LibDump] تم السحب بنجاح!\nSize: %zu KB\nBase: 0x%lx",
+             total_size / 1024, (unsigned long)start);
     send_notify(msg);
     return 0;
 }
